@@ -47,6 +47,29 @@ const NodeDataSchema = z.object({
   timestamp: z.string(),
 });
 
+const ApiTokenSchema = z.object({
+  tokenId: z.string().describe("Full token id: user@realm!name"),
+  secret: z.string().meta({ sensitive: true }),
+  role: z.string(),
+  path: z.string(),
+  created: z.boolean().describe("true when this run minted the secret"),
+  timestamp: z.string(),
+});
+
+const ApiTokenArgs = z.object({
+  name: z.string().regex(/^[A-Za-z][A-Za-z0-9._-]*$/).describe(
+    "Token name (the part after '!')",
+  ),
+  role: z.string().default("PVEAuditor").describe(
+    "Role granted to the token on `path` (privilege-separated: the token gets only this)",
+  ),
+  path: z.string().default("/"),
+  rotate: z.boolean().default(false).describe(
+    "Delete and re-create the token (new secret)",
+  ),
+  comment: z.string().default("managed by swamp"),
+});
+
 const NodeStatusSchema = z.object({
   memoryTotal: z.number().describe("Total memory in bytes"),
   memoryUsed: z.number().describe("Used memory in bytes"),
@@ -177,11 +200,16 @@ function isoContentUrl(g: NodeGlobalArgs, storage: string): string {
 /** Swamp model definition for `@keeb/proxmox/node`. */
 export const model = {
   type: "@keeb/proxmox/node",
-  version: "2026.05.26.1",
+  version: "2026.12.13.1",
   upgrades: [
     {
       toVersion: "2026.05.26.1",
       description: "Version bump, no globalArguments schema changes",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.13.1",
+      description: "Adds ensureApiToken; no globalArguments schema changes",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -203,6 +231,13 @@ export const model = {
       schema: StorageSchema,
       lifetime: "infinite",
       garbageCollection: 10,
+    },
+    "apiToken": {
+      description:
+        "A privilege-separated API token of the authenticating user (secret kept in the vault)",
+      schema: ApiTokenSchema,
+      lifetime: "infinite",
+      garbageCollection: 5,
     },
     "iso": {
       description: "ISO image present on a storage",
@@ -244,6 +279,105 @@ export const model = {
           logs: log.text(),
           timestamp: new Date().toISOString(),
         }, { lifetime: "2h" });
+        return { dataHandles: [handle] };
+      },
+    },
+    ensureApiToken: {
+      description:
+        "Ensure a privilege-separated API token for the authenticating user with `role` on `path`; the secret is a sensitive output (vault). Idempotent: an existing token whose secret is already recorded is kept unless rotate=true",
+      arguments: ApiTokenArgs,
+      execute: async (args: z.infer<typeof ApiTokenArgs>, context: Ctx) => {
+        const g = context.globalArgs;
+        const log = createMethodLogger(context);
+        if (!g.username) {
+          throw new Error("ensureApiToken needs username/password auth");
+        }
+        const user = g.username.includes("@")
+          ? g.username
+          : `${g.username}@${g.realm}`;
+        const tokenId = `${user}!${args.name}`;
+        const resName = `token-${args.name}`;
+        const auth = await resolveAuth(g, context);
+        const c = conn(g);
+        const access = (suffix: string) =>
+          `${c.apiUrl}/api2/json/access${suffix}`;
+        const tokenUrl = access(
+          `/users/${encodeURIComponent(user)}/token/${
+            encodeURIComponent(args.name)
+          }`,
+        );
+
+        const listed = (await pveCall(
+          c,
+          auth,
+          "GET",
+          access(`/users/${encodeURIComponent(user)}/token`),
+          `Listing API tokens of ${user}`,
+        )) as { tokenid?: string }[] | null;
+        const existing = (listed ?? []).some((t) => t.tokenid === args.name);
+        // deno-lint-ignore no-explicit-any
+        const prior = await (context as any).readResource?.(resName)
+          .catch(() => null) as { secret?: string } | null | undefined;
+
+        let secret = prior?.secret ?? "";
+        let created = false;
+        if (existing && (args.rotate || !secret)) {
+          log.info("Deleting existing token {tokenId} ({why})", {
+            tokenId,
+            why: args.rotate ? "rotate" : "secret not recorded",
+          });
+          await pveCall(
+            c,
+            auth,
+            "DELETE",
+            tokenUrl,
+            `Deleting token ${tokenId}`,
+          );
+        }
+        if (!existing || args.rotate || !secret) {
+          const made = await pveCall(
+            c,
+            auth,
+            "POST",
+            tokenUrl,
+            `Creating token ${tokenId}`,
+            new URLSearchParams({ privsep: "1", comment: args.comment })
+              .toString(),
+          ) as { value?: string } | null;
+          if (!made?.value) {
+            throw new Error(`Proxmox returned no secret for ${tokenId}`);
+          }
+          secret = made.value;
+          created = true;
+          log.info("Created token {tokenId}", { tokenId });
+        }
+        // privsep tokens have no rights of their own: grant exactly role@path
+        await pveCall(
+          c,
+          auth,
+          "PUT",
+          access("/acl"),
+          `Granting ${args.role} on ${args.path} to ${tokenId}`,
+          new URLSearchParams({
+            path: args.path,
+            roles: args.role,
+            tokens: tokenId,
+            propagate: "1",
+          }).toString(),
+        );
+        log.info("{tokenId} has {role} on {path}", {
+          tokenId,
+          role: args.role,
+          path: args.path,
+        });
+        const handle = await context.writeResource("apiToken", resName, {
+          tokenId,
+          secret,
+          role: args.role,
+          path: args.path,
+          created,
+          timestamp: new Date().toISOString(),
+        });
         return { dataHandles: [handle] };
       },
     },
