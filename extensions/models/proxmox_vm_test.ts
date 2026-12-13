@@ -467,10 +467,11 @@ Deno.test("spiceConnect writes a private .vv file under its own instance name", 
   }
 });
 
-Deno.test("ticket and csrfToken global arguments are sensitive", () => {
+Deno.test("ticket, csrfToken and password global arguments are sensitive", () => {
   const shape = model.globalArguments.shape;
   assertEquals(shape.ticket.meta()?.sensitive, true);
   assertEquals(shape.csrfToken.meta()?.sensitive, true);
+  assertEquals(shape.password.meta()?.sensitive, true);
 });
 
 Deno.test("create argument schema rejects nonsense sizes", () => {

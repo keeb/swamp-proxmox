@@ -25,10 +25,19 @@ const ProxmoxConnectionArgs = z.object({
     "Proxmox API base URL (e.g., https://192.0.2.10:8006)",
   ),
   ticket: z.string().optional().meta({ sensitive: true }).describe(
-    "Auth ticket, usually wired from the node model's `node` resource",
+    "Auth ticket, wired from the node model's `node` resource; omit to log in with username/password",
   ),
   csrfToken: z.string().optional().meta({ sensitive: true }).describe(
-    "CSRF token, usually wired from the node model's `node` resource",
+    "CSRF token, wired from the node model's `node` resource; omit to log in with username/password",
+  ),
+  username: z.string().optional().describe(
+    "Proxmox username: each method logs in itself, so no separate auth step is needed",
+  ),
+  password: z.string().optional().meta({ sensitive: true }).describe(
+    "Proxmox password (use a vault reference)",
+  ),
+  realm: z.string().default("pam").describe(
+    "Authentication realm (pam, pve, etc.)",
   ),
   node: z.string().describe("Proxmox node name"),
   skipTlsVerify: z.boolean().default(true).describe(
@@ -277,11 +286,17 @@ function vmAuth(g: VmGlobalArgs, context: Ctx) {
 /** Swamp model definition for `@keeb/proxmox/vm`. */
 export const model = {
   type: "@keeb/proxmox/vm",
-  version: "2026.05.26.1",
+  version: "2026.12.12.1",
   upgrades: [
     {
       toVersion: "2026.05.26.1",
       description: "Version bump, no globalArguments schema changes",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.12.1",
+      description:
+        "Optional username/password/realm globals: methods log in themselves when no ticket is wired",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
