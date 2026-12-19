@@ -7,7 +7,9 @@
 ### `@keeb/proxmox/node`
 
 Authenticate with a Proxmox VE node and inspect it. `password` is a sensitive
-argument — supply it from a vault.
+argument — supply it from a vault. `tokenId` + `tokenSecret` (a Proxmox API
+token) is the other auth option and takes precedence over a ticket and over
+username/password; `tokenSecret` is sensitive too.
 
 | Method | Description |
 |--------|-------------|
@@ -62,9 +64,9 @@ certificate, and Deno's `fetch` cannot skip TLS verification per request; curl's
   `DELETE`, header names must be `[A-Za-z0-9-]+`, header values may not contain
   control characters, and the body may not contain NUL bytes. Protocols are
   restricted with `--proto =http,https`, with a 10s connect and 300s total timeout.
-- Secrets never appear on curl's command line: the auth cookie, CSRF token and
-  login form are written to a temporary curl config file (mode `0600`) that is
-  deleted after the call.
+- Secrets never appear on curl's command line: the auth cookie, CSRF token,
+  API token and login form are written to a temporary curl config file (mode
+  `0600`) that is deleted after the call.
 
 ## Dependencies
 

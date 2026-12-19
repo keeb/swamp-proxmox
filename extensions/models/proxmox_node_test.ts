@@ -74,6 +74,24 @@ Deno.test("auth logs in and writes the node resource", async () => {
   assertFalse(String(w.data.logs).includes("NEW-TICKET"));
 });
 
+Deno.test("auth with an API token writes no secret to the node resource", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs: {
+      ...globalArgs,
+      tokenId: "root@pam!ci",
+      tokenSecret: "s3cr3t",
+    },
+  });
+  const { requests } = await withFakePve(
+    () => {
+      throw new Error("no HTTP request expected for token auth");
+    },
+    () => model.methods.auth.execute({}, context as Ctx),
+  );
+  assertEquals(getWrittenResources(), []);
+  assertEquals(requests.length, 0);
+});
+
 Deno.test("auth fails on bad credentials without writing", async () => {
   const { context, getWrittenResources } = createModelTestContext({
     globalArgs,
