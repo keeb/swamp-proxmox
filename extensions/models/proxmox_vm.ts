@@ -39,6 +39,12 @@ const ProxmoxConnectionArgs = z.object({
   realm: z.string().default("pam").describe(
     "Authentication realm (pam, pve, etc.)",
   ),
+  tokenId: z.string().optional().describe(
+    "Full API token id (user@realm!name) for token auth; takes precedence over ticket and password",
+  ),
+  tokenSecret: z.string().optional().meta({ sensitive: true }).describe(
+    "API token secret for token auth (use a vault reference)",
+  ),
   node: z.string().describe("Proxmox node name"),
   skipTlsVerify: z.boolean().default(true).describe(
     "Skip TLS certificate verification",
@@ -273,8 +279,7 @@ async function runTask(
     g.apiUrl,
     g.node,
     upid,
-    auth.ticket,
-    auth.csrfToken,
+    auth,
     g.skipTlsVerify ?? true,
   );
 }
@@ -352,8 +357,7 @@ export const model = {
             g.apiUrl,
             g.node,
             vm.vmid,
-            auth.ticket,
-            auth.csrfToken,
+            auth,
             g.skipTlsVerify,
             15,
             3,
@@ -432,8 +436,7 @@ export const model = {
           g.apiUrl,
           g.node,
           vm.vmid,
-          auth.ticket,
-          auth.csrfToken,
+          auth,
           g.skipTlsVerify,
           waitSeconds,
           pollInterval,
@@ -890,8 +893,7 @@ export const model = {
               g.apiUrl,
               g.node,
               rv.vmid,
-              auth.ticket,
-              auth.csrfToken,
+              auth,
               g.skipTlsVerify,
               5,
               2,

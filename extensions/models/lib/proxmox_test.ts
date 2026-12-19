@@ -8,12 +8,14 @@ import {
 } from "jsr:@std/assert@1.0.19";
 import {
   AUTH_TTL_MS,
+  authHeaders,
   buildCurlArgs,
   buildCurlConfig,
   fetchWithCurl,
   isFreshAuth,
   parseCurlOutput,
   pickGuestIpv4,
+  pveCall,
   quoteCurlConfig,
   renderTemplate,
   resolveAuth,
@@ -141,16 +143,132 @@ Deno.test("fetchWithCurl surfaces curl failures and non-JSON bodies", async () =
   assertThrows(() => result.json(), Error, "non-JSON");
 });
 
+Deno.test("authHeaders prefers an API token over ticket/csrf", () => {
+  const tokenHeaders = authHeaders({
+    ticket: "T",
+    csrfToken: "C",
+    tokenId: "root@pam!ci",
+    tokenSecret: "s3cr3t",
+  });
+  assertEquals(
+    tokenHeaders["Authorization"],
+    "PVEAPIToken=root@pam!ci=s3cr3t",
+  );
+  assertFalse("Cookie" in tokenHeaders);
+  assertFalse("CSRFPreventionToken" in tokenHeaders);
+
+  const ticketHeaders = authHeaders({ ticket: "T", csrfToken: "C" });
+  assertEquals(ticketHeaders["Cookie"], "PVEAuthCookie=T");
+  assertEquals(ticketHeaders["CSRFPreventionToken"], "C");
+  assertFalse("Authorization" in ticketHeaders);
+
+  assertThrows(
+    () => authHeaders({ ticket: "", csrfToken: "", tokenId: "root@pam!ci" }),
+    Error,
+    "tokenId and tokenSecret",
+  );
+});
+
+Deno.test("resolveAuth uses an API token without a ticket login", async () => {
+  const { result, requests } = await withFakePve(
+    () => {
+      throw new Error("no HTTP request expected for token auth");
+    },
+    () =>
+      resolveAuth(
+        { apiUrl: API, tokenId: "root@pam!ci", tokenSecret: "s3cr3t" },
+        {},
+      ),
+  );
+  assertEquals(result.source, "token");
+  assertEquals(result.tokenId, "root@pam!ci");
+  assertEquals(result.tokenSecret, "s3cr3t");
+  assertEquals(result.ticket, "");
+  assertEquals(requests.length, 0);
+});
+
+Deno.test("resolveAuth prefers a token over explicit ticket and cache", async () => {
+  const auth = await resolveAuth(
+    {
+      apiUrl: API,
+      tokenId: "root@pam!ci",
+      tokenSecret: "s3cr3t",
+      ticket: "T",
+      csrfToken: "C",
+    },
+    {
+      readResource: () =>
+        Promise.resolve({
+          ticket: "CT",
+          csrfToken: "CC",
+          timestamp: new Date().toISOString(),
+        }),
+    },
+    { readCache: true },
+  );
+  assertEquals(auth.source, "token");
+});
+
+Deno.test("resolveAuth rejects a half-set API token", async () => {
+  await assertRejects(
+    () => resolveAuth({ apiUrl: API, tokenId: "root@pam!ci" }, {}),
+    Error,
+    "tokenId and tokenSecret",
+  );
+});
+
+Deno.test("pveCall sends the token header and no CSRF header", async () => {
+  const auth = {
+    ticket: "",
+    csrfToken: "",
+    tokenId: "root@pam!ci",
+    tokenSecret: "s3cr3t",
+    source: "token" as const,
+    freshAuth: false,
+  };
+  const { requests } = await withFakePve(
+    () => ok({ version: "8.2" }),
+    () =>
+      pveCall(
+        { apiUrl: API, node: "pve01" },
+        auth,
+        "GET",
+        `${API}/api2/json/version`,
+        "Version",
+      ),
+  );
+  assertEquals(
+    requests[0].headers["Authorization"],
+    "PVEAPIToken=root@pam!ci=s3cr3t",
+  );
+  assertFalse("CSRFPreventionToken" in requests[0].headers);
+  assertFalse("Cookie" in requests[0].headers);
+});
+
 Deno.test("waitForTask returns exit status and times out", async () => {
   const done = await withFakePve(
     () => ok({ status: "stopped", exitstatus: "OK" }),
-    () => waitForTask(API, "pve01", "UPID:1", "t", "c", true),
+    () =>
+      waitForTask(
+        API,
+        "pve01",
+        "UPID:1",
+        { ticket: "t", csrfToken: "c" },
+        true,
+      ),
   );
   assertEquals(done.result, { success: true, exitstatus: "OK", pollCount: 1 });
 
   const failed = await withFakePve(
     () => ok({ status: "stopped", exitstatus: "command failed" }),
-    () => waitForTask(API, "pve01", "UPID:1", "t", "c", true),
+    () =>
+      waitForTask(
+        API,
+        "pve01",
+        "UPID:1",
+        { ticket: "t", csrfToken: "c" },
+        true,
+      ),
   );
   assertFalse(failed.result.success);
 
@@ -159,16 +277,24 @@ Deno.test("waitForTask returns exit status and times out", async () => {
       withFakePve(
         () => ok({ status: "running" }),
         () =>
-          waitForTask(API, "pve01", "UPID:1", "t", "c", true, {
-            timeoutSeconds: 0,
-            pollIntervalMs: 0,
-          }),
+          waitForTask(
+            API,
+            "pve01",
+            "UPID:1",
+            { ticket: "t", csrfToken: "c" },
+            true,
+            {
+              timeoutSeconds: 0,
+              pollIntervalMs: 0,
+            },
+          ),
       ),
     Error,
     "still running",
   );
   await assertRejects(
-    () => waitForTask(API, "pve01", null, "t", "c", true),
+    () =>
+      waitForTask(API, "pve01", null, { ticket: "t", csrfToken: "c" }, true),
     Error,
     "UPID",
   );

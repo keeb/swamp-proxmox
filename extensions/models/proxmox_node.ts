@@ -30,6 +30,12 @@ const GlobalArgs = z.object({
   realm: z.string().default("pam").describe(
     "Authentication realm (pam, pve, etc.)",
   ),
+  tokenId: z.string().optional().describe(
+    "Full API token id (user@realm!name) for token auth; takes precedence over ticket and password",
+  ),
+  tokenSecret: z.string().optional().meta({ sensitive: true }).describe(
+    "API token secret for token auth (use a vault reference)",
+  ),
   node: z.string().describe("Proxmox node name"),
   skipTlsVerify: z.boolean().default(true).describe(
     "Skip TLS certificate verification",
@@ -271,6 +277,12 @@ export const model = {
         log.info("Authentication successful (source: {source})", {
           source: auth.source,
         });
+
+        if (auth.source === "token") {
+          // Token auth needs no ticket, and writing an empty one would
+          // overwrite a valid cached ticket used by ticket/password consumers.
+          return { dataHandles: [] };
+        }
 
         const handle = await context.writeResource("node", "node", {
           ticket: auth.ticket,
@@ -594,8 +606,7 @@ export const model = {
           g.apiUrl,
           g.node,
           upid,
-          auth.ticket,
-          auth.csrfToken,
+          auth,
           g.skipTlsVerify ?? true,
         );
         if (!taskResult.success) {

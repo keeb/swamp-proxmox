@@ -39,12 +39,20 @@ export interface ValidatedRequest {
   skipTlsVerify: boolean;
 }
 
-/** Proxmox auth material used on every API call. */
-export interface PveAuth {
+/** Auth material a request needs: a ticket pair or an API token. */
+export interface AuthLike {
   ticket: string;
   csrfToken: string;
+  /** Full API token id (`user@realm!name`), set only for token auth. */
+  tokenId?: string;
+  /** API token secret, set only for token auth. Never log or persist it. */
+  tokenSecret?: string;
+}
+
+/** Proxmox auth material used on every API call. */
+export interface PveAuth extends AuthLike {
   username?: string;
-  source: "explicit" | "cache" | "password";
+  source: "explicit" | "cache" | "password" | "token";
   freshAuth: boolean;
 }
 
@@ -266,13 +274,29 @@ export async function fetchWithCurl(
 
 /** Standard Proxmox auth headers, optionally with a form content type. */
 export function authHeaders(
-  auth: { ticket: string; csrfToken: string },
+  auth: AuthLike,
   form = false,
 ): Record<string, string> {
+  const contentType: Record<string, string> = form
+    ? { "Content-Type": "application/x-www-form-urlencoded" }
+    : {};
+  if (auth.tokenId !== undefined || auth.tokenSecret !== undefined) {
+    if (!auth.tokenId || !auth.tokenSecret) {
+      throw new Error(
+        "API token auth needs both tokenId and tokenSecret (user@realm!name + secret)",
+      );
+    }
+    // Token auth: no ticket cookie and no CSRF token (Proxmox does not
+    // require CSRF for API token requests).
+    return {
+      "Authorization": `PVEAPIToken=${auth.tokenId}=${auth.tokenSecret}`,
+      ...contentType,
+    };
+  }
   return {
     "Cookie": `PVEAuthCookie=${auth.ticket}`,
     "CSRFPreventionToken": auth.csrfToken,
-    ...(form ? { "Content-Type": "application/x-www-form-urlencoded" } : {}),
+    ...contentType,
   };
 }
 
@@ -290,7 +314,7 @@ export function nodePath(conn: PveConnection, suffix: string): string {
  */
 export async function pveCall(
   conn: PveConnection,
-  auth: { ticket: string; csrfToken: string },
+  auth: AuthLike,
   method: string,
   url: string,
   what: string,
@@ -327,8 +351,7 @@ export async function waitForTask(
   apiUrl: string,
   node: string,
   upid: unknown,
-  ticket: string,
-  csrfToken: string,
+  auth: AuthLike,
   skipTlsVerify: boolean | undefined,
   opts: WaitForTaskOptions = {},
 ): Promise<
@@ -351,7 +374,7 @@ export async function waitForTask(
     pollCount++;
     const response = await fetchWithCurl(url, {
       method: "GET",
-      headers: authHeaders({ ticket, csrfToken }),
+      headers: authHeaders(auth),
       skipTlsVerify,
     });
     if (!response.ok) {
@@ -413,6 +436,10 @@ export interface ResolveAuthOptions {
 export interface AuthGlobalArgs {
   apiUrl: string;
   skipTlsVerify?: boolean;
+  /** Full API token id (`user@realm!name`), paired with tokenSecret. */
+  tokenId?: string;
+  /** API token secret, paired with tokenId. */
+  tokenSecret?: string;
   ticket?: string;
   csrfToken?: string;
   username?: string;
@@ -422,9 +449,10 @@ export interface AuthGlobalArgs {
 
 /**
  * Resolve Proxmox auth, in order:
- * 1. explicit `ticket` + `csrfToken` global arguments,
- * 2. (node model only) the model's own fresh `node` resource,
- * 3. username/password login via POST /access/ticket.
+ * 1. an API token (`tokenId` + `tokenSecret`),
+ * 2. explicit `ticket` + `csrfToken` global arguments,
+ * 3. (node model only) the model's own fresh `node` resource,
+ * 4. username/password login via POST /access/ticket.
  */
 export async function resolveAuth(
   globalArgs: AuthGlobalArgs,
@@ -432,6 +460,22 @@ export async function resolveAuth(
   opts: ResolveAuthOptions = {},
 ): Promise<PveAuth> {
   const { apiUrl, skipTlsVerify } = globalArgs;
+
+  if (globalArgs.tokenId || globalArgs.tokenSecret) {
+    if (!globalArgs.tokenId || !globalArgs.tokenSecret) {
+      throw new Error(
+        "API token auth needs both tokenId and tokenSecret (user@realm!name + secret)",
+      );
+    }
+    return {
+      ticket: "",
+      csrfToken: "",
+      tokenId: globalArgs.tokenId,
+      tokenSecret: globalArgs.tokenSecret,
+      source: "token",
+      freshAuth: false,
+    };
+  }
 
   if (globalArgs.ticket && globalArgs.csrfToken) {
     return {
@@ -462,7 +506,8 @@ export async function resolveAuth(
   const { username, password, realm } = globalArgs;
   if (!username || !password) {
     throw new Error(
-      "No Proxmox auth available: set the ticket and csrfToken global arguments " +
+      "No Proxmox auth available: set tokenId and tokenSecret for API-token auth, " +
+        "or the ticket and csrfToken global arguments " +
         '(e.g. ${{ data.latest("<node-model>", "node").attributes.ticket }}) ' +
         "after running the node model's auth method, or provide username/password.",
     );
@@ -540,8 +585,7 @@ export async function getVmIpWithRetry(
   apiUrl: string,
   node: string,
   vmid: number,
-  ticket: string,
-  csrfToken: string,
+  auth: AuthLike,
   skipTlsVerify: boolean | undefined,
   waitSeconds = 120,
   pollInterval = 5,
@@ -558,7 +602,7 @@ export async function getVmIpWithRetry(
     try {
       response = await fetchWithCurl(url, {
         method: "GET",
-        headers: authHeaders({ ticket, csrfToken }),
+        headers: authHeaders(auth),
         skipTlsVerify: skipTlsVerify ?? true,
       });
     } catch {
